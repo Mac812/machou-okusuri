@@ -162,6 +162,12 @@
   td.editable{cursor:pointer;}
   td.editable .day-num{box-shadow:inset 0 0 0 1.5px var(--pad-pink);}
   td.is-today.editable .day-num{box-shadow:none;}
+  .cal td.past-date{padding:0;}
+  .cal-day-button{
+    display:block;width:100%;padding:3px 1px 7px;border:0;background:none;
+    font:inherit;color:inherit;cursor:pointer;
+  }
+  .cal-day-button:focus-visible{outline:2px solid var(--pad-pink-deep);outline-offset:-2px;}
   .cal-note{font-size:11px;color:var(--ink-soft);margin-top:10px;line-height:1.7;}
 
   /* ---------- れんらくノート(チャット) ---------- */
@@ -265,6 +271,20 @@
   .btn-save{background:var(--pad-pink);color:#fff;}
   .btn-cancel{background:var(--paper);color:var(--ink-soft);}
 
+  .past-record-dialog{
+    margin:auto;width:calc(100% - 24px);padding:20px;border:0;border-radius:8px;color:var(--ink);
+  }
+  .past-record-dialog::backdrop{background:rgba(74,63,53,.45);}
+  .past-record-dialog h2{margin-bottom:4px;}
+  .past-record-dialog p{font-size:13px;color:var(--ink-soft);line-height:1.6;}
+  .past-record-choice{
+    display:flex;align-items:center;gap:10px;min-height:48px;margin-top:8px;
+    padding:8px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer;
+  }
+  .past-record-choice input{inline-size:20px;block-size:20px;flex:none;accent-color:var(--pad-pink-deep);}
+  .past-record-choice span{overflow-wrap:anywhere;}
+  .past-record-dialog .btn:disabled{opacity:.5;cursor:default;}
+
   /* ---------- 昨日の修正ダイアログ(確認) ---------- */
   .toast{
     position:fixed;left:50%;bottom:24px;transform:translateX(-50%);
@@ -325,7 +345,7 @@
     </table>
     <div class="cal-note">
       🐾がふたつ並んだ日は、お薬2つとも飲めた日です。<br>
-      スタンプを押せるのは「今日」と「昨日(押し忘れの修正用)」だけです。
+      押し忘れた日は、カレンダーの日付を押すと記録できます。
     </div>
   </section>
 
@@ -372,6 +392,24 @@
     <button class="btn-logout" id="btnLogout">このスマホからログアウトする</button>
   </div>
 </div>
+
+<dialog class="modal past-record-dialog" id="pastRecordDialog" aria-labelledby="pastRecordTitle" aria-describedby="pastRecordHelp">
+  <form id="pastRecordForm">
+    <h2 id="pastRecordTitle"></h2>
+    <p id="pastRecordHelp">お薬をあげたことが確認できたものだけ選んでください。</p>
+    <label class="past-record-choice">
+      <input type="checkbox" name="medicine" value="m1"><span id="pastRecordMed1"></span>
+    </label>
+    <label class="past-record-choice">
+      <input type="checkbox" name="medicine" value="m2"><span id="pastRecordMed2"></span>
+    </label>
+    <p id="pastRecordStatus" role="status"></p>
+    <div class="modal-btns">
+      <button class="btn btn-cancel" id="pastRecordCancel" type="button">閉じる</button>
+      <button class="btn btn-save" id="pastRecordSave" type="submit" disabled>記録する</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="toast" id="toast"></div>
 
@@ -430,7 +468,12 @@ const localStore = {
     catch(e){ return fallback; }
   },
   write(key, val){
-    try{ localStorage.setItem("okusuri_" + key, JSON.stringify(val)); }catch(e){}
+    try{
+      localStorage.setItem("okusuri_" + key, JSON.stringify(val));
+      return true;
+    }catch{
+      return false;
+    }
   }
 };
 
@@ -526,18 +569,31 @@ function renderCalendar(){
     if(dow===0) td.classList.add("sun");
     if(dow===6) td.classList.add("sat");
     if(key===tk) td.classList.add("is-today");
-    const editable = (key===tk || key===yk);
-    if(editable) td.classList.add("editable");
+    const isPast = key < yk;
+    const isRecent = key===tk || key===yk;
+    if(isRecent) td.classList.add("editable");
 
-    td.innerHTML =
+    const dayMarkup =
       '<span class="day-num">' + day + '</span>' +
-      '<div class="dots">' +
+      '<span class="dots" aria-hidden="true">' +
         '<span class="dot' + (rec.m1?' on':'') + '"></span>' +
         '<span class="dot' + (rec.m2?' on':'') + '"></span>' +
-      '</div>';
+      '</span>';
 
-    if(editable){
-      td.addEventListener("click", () => onDayTap(key));
+    if(isPast){
+      td.classList.add("past-date");
+      const button = document.createElement("button");
+      button.className = "cal-day-button";
+      button.type = "button";
+      button.id = "past-day-" + key;
+      const stampCount = Number(!!rec.m1) + Number(!!rec.m2);
+      button.setAttribute("aria-label", recordDateLabel(key) + "、スタンプ" + stampCount + "個");
+      button.innerHTML = dayMarkup;
+      button.addEventListener("click", () => onDayTap(key));
+      td.appendChild(button);
+    }else{
+      td.innerHTML = dayMarkup;
+      if(isRecent) td.addEventListener("click", () => onDayTap(key));
     }
     row.appendChild(td);
   }
@@ -577,6 +633,11 @@ function toggle(key, med){
 }
 
 function onDayTap(key){
+  if(key > todayKey()) return;
+  if(key < yesterdayKey()){
+    openPastRecord(key);
+    return;
+  }
   const rec = log[key] || {};
   if(key===todayKey()){
     // 今日は上のカードから操作してもらう
@@ -591,6 +652,96 @@ function onDayTap(key){
     showToast("昨日のスタンプを取り消しました");
   }
 }
+
+// ---------- 過去の押し忘れ ----------
+const pastRecordDialog = document.getElementById("pastRecordDialog");
+const pastRecordForm = document.getElementById("pastRecordForm");
+const pastRecordSave = document.getElementById("pastRecordSave");
+const pastRecordCancel = document.getElementById("pastRecordCancel");
+const pastRecordStatus = document.getElementById("pastRecordStatus");
+const pastRecordChoices = [...pastRecordForm.querySelectorAll('input[name="medicine"]')];
+let pastRecordDate = "";
+let isSavingPastRecord = false;
+
+function recordDateLabel(key){
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(year, month-1, day);
+  return year + "年" + month + "月" + day + "日（" + WEEKDAYS[date.getDay()] + "）";
+}
+
+function openPastRecord(key){
+  pastRecordDate = key;
+  const rec = log[key] || {};
+  document.getElementById("pastRecordTitle").textContent = recordDateLabel(key);
+  pastRecordChoices.forEach((choice, index)=>{
+    const done = !!rec[choice.value];
+    const name = index===0 ? settings.med1 : settings.med2;
+    choice.checked = choice.disabled = done;
+    document.getElementById("pastRecordMed" + (index+1)).textContent = name + (done ? "（記録済み）" : "");
+  });
+  pastRecordSave.disabled = true;
+  pastRecordStatus.textContent = rec.m1 && rec.m2 ? "この日は両方とも記録済みです。" : "";
+  pastRecordDialog.showModal();
+}
+
+async function addPastStamps(key, medicines){
+  const now = Date.now();
+  const addMissing = (record)=>{
+    const next = {...record};
+    const missing = medicines.filter(med=>!next[med]);
+    if(!missing.length) return;
+    for(const med of missing) next[med] = now;
+    return next;
+  };
+  if(USE_FIREBASE){
+    // Preserve stamps already saved by another device on the same date.
+    const result = await db.ref(BASE + "log/" + key).transaction(addMissing, undefined, false);
+    return result.committed;
+  }
+  const next = addMissing(log[key]);
+  if(!next) return false;
+  const nextLog = {...log, [key]:next};
+  if(!localStore.write("log", nextLog)) throw new Error("Local storage is unavailable");
+  log = nextLog;
+  renderAll();
+  return true;
+}
+
+function selectedPastMedicines(){
+  return pastRecordChoices.filter(choice=>choice.checked && !choice.disabled).map(choice=>choice.value);
+}
+
+pastRecordForm.addEventListener("change", ()=>{
+  pastRecordSave.disabled = isSavingPastRecord || !selectedPastMedicines().length;
+});
+pastRecordCancel.addEventListener("click", ()=>pastRecordDialog.close());
+pastRecordDialog.addEventListener("cancel", (event)=>{
+  if(isSavingPastRecord) event.preventDefault();
+});
+pastRecordDialog.addEventListener("close", ()=>{
+  document.getElementById("past-day-" + pastRecordDate)?.focus();
+});
+pastRecordForm.addEventListener("submit", async (event)=>{
+  event.preventDefault();
+  const medicines = selectedPastMedicines();
+  if(isSavingPastRecord || !medicines.length || !pastRecordDate || pastRecordDate >= yesterdayKey()) return;
+
+  isSavingPastRecord = pastRecordSave.disabled = pastRecordCancel.disabled = true;
+  const lockedChoices = pastRecordChoices.filter(choice=>!choice.disabled);
+  lockedChoices.forEach(choice=>{ choice.disabled = true; });
+  pastRecordStatus.textContent = "記録しています…";
+  try{
+    const changed = await addPastStamps(pastRecordDate, medicines);
+    pastRecordDialog.close();
+    showToast(changed ? "スタンプを記録しました" : "すでに記録済みでした");
+  }catch{
+    pastRecordStatus.textContent = "記録できませんでした。少し待ってから、もう一度お試しください。";
+  }finally{
+    isSavingPastRecord = pastRecordCancel.disabled = false;
+    lockedChoices.forEach(choice=>{ choice.disabled = false; });
+    pastRecordSave.disabled = !selectedPastMedicines().length;
+  }
+});
 
 // ---------- 設定 ----------
 function saveSettings(newSettings){
